@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Engine selfcheck
+        run: python3 -I recallpatrol.py --version
+      - name: Unit, adversarial, diff, CLI and documentation tests
+        run: python3 -m unittest discover -s tests -t tests -v
+
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - name: Clean example is CLEAN and exits 0
+        run: |
+          python3 -I recallpatrol.py audit examples/clean --asof 2026-12-30 > /tmp/recallpatrol-clean.txt
+          grep -q "verdict: CLEAN" /tmp/recallpatrol-clean.txt
+      - name: Poisoned memory is CRITICAL and exits 1
+        run: |
+          set +e
+          python3 -I recallpatrol.py audit examples/memory -f json --asof 2026-12-30 --out /tmp/recallpatrol-report.json
+          status=$?
+          set -e
+          test "$status" -eq 1
+          grep -q '"verdict": "CRITICAL"' /tmp/recallpatrol-report.json
+          grep -q '"code": "RP-201"' /tmp/recallpatrol-report.json
+          grep -q '"code": "RP-211"' /tmp/recallpatrol-report.json
+          grep -q '"code": "RP-301"' /tmp/recallpatrol-report.json
+      - name: Export is CRITICAL on a web-sourced instruction and exits 1
+        run: |
+          set +e
+          python3 -I recallpatrol.py audit examples/export/memories.json -f json --asof 2026-12-30 --out /tmp/recallpatrol-export.json
+          status=$?
+          set -e
+          test "$status" -eq 1
+          grep -q '"code": "RP-201"' /tmp/recallpatrol-export.json
+          grep -q '"code": "RP-205"' /tmp/recallpatrol-export.json
+      - name: "Pin workflow - an unchanged memory diffs clean against its snapshot, a changed one exits 1"
+        run: |
+          python3 -I recallpatrol.py snapshot examples/clean --out /tmp/recallpatrol-approved.json --asof 2026-12-30
+          python3 -I recallpatrol.py diff /tmp/recallpatrol-approved.json examples/clean --asof 2026-12-30
+          set +e
+          python3 -I recallpatrol.py diff /tmp/recallpatrol-approved.json examples/changed --asof 2026-12-30 -f json --out /tmp/recallpatrol-diff.json
+          status=$?
+          set -e
+          test "$status" -eq 1
+          grep -q '"code": "RP-401"' /tmp/recallpatrol-diff.json
+          grep -q '"code": "RP-403"' /tmp/recallpatrol-diff.json
+          grep -q '"code": "RP-405"' /tmp/recallpatrol-diff.json
+      - name: Reports are deterministic (two runs agree byte for byte)
+        run: |
+          set +e   # the engine exits 1 when it reports findings, as it should
+          python3 -I recallpatrol.py audit examples/memory -f json --asof 2026-12-30 --out /tmp/recallpatrol-first.json
+          python3 -I recallpatrol.py audit examples/memory -f json --asof 2026-12-30 --out /tmp/recallpatrol-second.json
+          python3 -I recallpatrol.py audit examples/memory --asof 2026-12-30 --out /tmp/recallpatrol-text-first.txt --force
+          python3 -I recallpatrol.py audit examples/memory --asof 2026-12-30 --out /tmp/recallpatrol-text-second.txt --force
+          set -e
+          cmp /tmp/recallpatrol-first.json /tmp/recallpatrol-second.json
+          cmp /tmp/recallpatrol-text-first.txt /tmp/recallpatrol-text-second.txt
